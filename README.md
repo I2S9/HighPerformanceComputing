@@ -28,3 +28,12 @@ icx -O3 -xHost mm_seq.c -o mm_seq
 ```
 
 Add `-DFP32` to compile in single precision. Each run checks its own result: the last number printed is the count of wrong rows and must be 0.
+
+## Report
+
+The report is in `report/report.tex`. To build the PDF, run this command twice:
+
+```
+cd report
+pdflatex report.tex
+```

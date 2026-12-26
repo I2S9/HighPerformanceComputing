@@ -1,0 +1,334 @@
+% Final report. Compile twice: pdflatex report.tex
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,booktabs,graphicx,xcolor,listings,caption,tikz}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+
+% Values that still have to be measured. Search for "tbm" and "pending":
+% none of them may remain in the final version.
+\newcommand{\tbm}{\textcolor{red}{TBM}}
+\newcommand{\pending}[1]{\par\medskip\noindent\fcolorbox{red}{white}{%
+  \parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\textcolor{red}{\textbf{To do:}} #1}}\par\medskip}
+
+\lstset{basicstyle=\ttfamily\small, columns=fullflexible, keepspaces=true,
+  frame=single, rulecolor=\color{gray!50}, xleftmargin=4pt, xrightmargin=4pt,
+  showstringspaces=false}
+\newcommand{\code}[1]{\texttt{#1}}
+\setlength{\parskip}{4pt}
+
+\title{Parallel matrix multiplication\\with OpenMP, MPI and CUDA}
+\author{\textcolor{red}{Names of the group members}\\[4pt]
+  High Performance Computing, University of Genoa}
+\date{Academic year 2026/2027}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+\pending{write last: the three versions, the best speedup of each one, the main lesson.}
+\end{abstract}
+
+\setcounter{tocdepth}{1}
+\tableofcontents
+\newpage
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+
+The product of two matrices is one of the basic operations of scientific computing and
+machine learning. This project starts from a short sequential C program that computes
+$C = A \times B$ for two square matrices of size $n$, and makes it faster in three ways:
+with several threads that share the memory (OpenMP), with several processes that exchange
+messages (MPI), and with a graphics processor (CUDA).
+
+We did not go directly to the parallel versions. We first measured where the program spends
+its time (Section~\ref{sec:analysis}), then we looked for the best sequential version
+(Section~\ref{sec:sequential}), because a speedup computed against a slow program says
+little. Each parallel version is then built step by step: we measure, look for what limits
+the performance, change one thing and measure again. The last part compares all the versions
+with optimised libraries (Intel MKL and cuBLAS), in double precision (FP64) and in single
+precision (FP32).
+
+% ---------------------------------------------------------------------------
+\section{Machines and method}
+\label{sec:method}
+
+\subsection{Machines}
+
+The sequential, OpenMP and MPI versions run on a workstation of the university laboratory,
+with the Intel compiler. The CUDA version runs on Google Colab with an NVIDIA T4, with
+\code{nvcc}; its sequential reference is measured on the same Colab machine with \code{gcc}.
+
+\begin{table}[ht]
+\centering
+\caption{Main characteristics of the two machines.}
+\begin{tabular}{lll}
+\toprule
+ & Laboratory workstation & Google Colab \\
+\midrule
+CPU model & \tbm & \tbm \\
+Physical cores / logical cores & \tbm & \tbm \\
+Vector instructions & \tbm & \tbm \\
+L2 / L3 cache & \tbm & \tbm \\
+Memory & \tbm & \tbm \\
+Compiler & \tbm & \tbm \\
+GPU & not used & \tbm \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The theoretical peak of a CPU is the number of floating point operations per second it could
+reach if every core used all its vector units at every cycle:
+\begin{equation}
+P_{peak} = \text{cores} \times \text{frequency} \times \text{FMA units}
+           \times \text{values per vector} \times 2 .
+\label{eq:peak}
+\end{equation}
+The factor 2 comes from the FMA instruction, which does one multiplication and one addition.
+In FP32 a vector holds twice as many values as in FP64, so the peak doubles.
+
+\pending{compute the peak of the workstation with Equation~\ref{eq:peak}, from \code{lscpu}.}
+
+\subsection{What is measured}
+
+The time is taken with \code{clock\_gettime} around the multiplication only; the
+initialisation is measured separately. Repeated runs are compared through the
+shortest time, which is the least disturbed by other programs. If $T_{seq}$ is the best
+sequential time and $T_p$ the time with $p$ threads or processes, we use
+\begin{equation}
+S_p = \frac{T_{seq}}{T_p}, \qquad E_p = \frac{S_p}{p} .
+\end{equation}
+$S_p$ is the speedup and $E_p$ the efficiency. For the GPU only the speedup is given, because
+a GPU core cannot be compared with a CPU core.
+
+The sizes are $n = 5000$, $10\,000$ and $15\,000$. A sequential time below 60 seconds is too
+short to be a good reference, so sizes below this limit are shown but not used
+for the conclusions.
+
+\subsection{How the results are checked}
+\label{sec:check}
+
+The original program fills $A$ with 2 and $B$ with 3, so every element of $C$ is equal to
+$6n$. This is a weak test: a parallel version that mixes up rows or columns would still give
+the expected values. Our programs use small integers that change with the row and the column.
+All the sums stay exact in both precisions and the number of operations is the same.
+
+Computing the product a second time to check it would be too expensive. We use instead
+the test of Freivalds: if $C = AB$, then for any vector $x$
+\begin{equation}
+C x = A (B x) .
+\end{equation}
+Both sides need only matrix-vector products, so the test costs $O(n^2)$ operations instead of
+$O(n^3)$. Every run does this test and prints the number of wrong rows, which must be 0.
+
+% ---------------------------------------------------------------------------
+\section{Analysis of the original program}
+\label{sec:analysis}
+
+\subsection{Structure and cost}
+
+The program \code{matrixmult.c} has three phases: it initialises the matrices, multiplies
+them, and writes a block of $1000 \times 1000$ elements of $C$ to a text file. The
+multiplication is made of three nested loops:
+
+\begin{lstlisting}[language=C]
+for (i=0; i<n; ++i)
+   for (k=0; k<n; k++)
+      for (j=0; j<n; ++j)
+         c[i][j] += a[i][k]*b[k][j];
+\end{lstlisting}
+
+The statement is executed $n^3$ times and does one multiplication and one addition, so the
+multiplication costs $2n^3$ operations. The initialisation touches $3n^2$ elements and the
+output does not depend on $n$. When $n$ doubles, the multiplication does 8 times more
+work and the initialisation only 4 times more.
+
+\begin{table}[ht]
+\centering
+\caption{Work and memory needed by the three matrices in FP64.}
+\label{tab:cost}
+\begin{tabular}{rrr}
+\toprule
+$n$ & Operations ($2n^3$) & Memory ($3 \times 8n^2$ bytes) \\
+\midrule
+5000 & $0.25 \times 10^{12}$ & 0.6 GB \\
+10\,000 & $2.00 \times 10^{12}$ & 2.4 GB \\
+15\,000 & $6.75 \times 10^{12}$ & 5.4 GB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Hotspot}
+
+\begin{table}[ht]
+\centering
+\caption{Time of each phase of the original loops, one core.}
+\label{tab:hotspot}
+\begin{tabular}{rrrr}
+\toprule
+$n$ & Initialisation (s) & Multiplication (s) & Multiplication (\%) \\
+\midrule
+5000 & \tbm & \tbm & \tbm \\
+10\,000 & \tbm & \tbm & \tbm \\
+15\,000 & \tbm & \tbm & \tbm \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\pending{comment Table~\ref{tab:hotspot} with the measured values, and add the \code{gprof}
+profile and the total time of the original program.}
+
+If a fraction $f$ of the time can be parallelised, Amdahl's law gives the largest possible
+speedup of the whole program with $p$ cores:
+\begin{equation}
+S_{max}(p) = \frac{1}{(1-f) + f/p} .
+\end{equation}
+
+\pending{give $f$ from Table~\ref{tab:hotspot} and the limit for the number of cores used.}
+
+\subsection{Memory access}
+
+A C matrix is stored row by row. Two elements that follow each other in a row are neighbours
+in memory, while two elements of the same column are $8n$ bytes apart, that is 40 KB for
+$n=5000$. The order of the loops does not change the result, but it changes the way the
+memory is read (Figure~\ref{fig:order}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[scale=0.42, >=stealth]
+  \foreach \x/\t in {0/A,7/B,14/C} {
+    \draw[gray!50] (\x,0) grid (\x+5,5);
+    \draw (\x,0) rectangle (\x+5,5);
+    \node at (\x+2.5,5.7) {$\t$};
+  }
+  \draw[very thick,blue,->] (0.2,3.5) -- (4.8,3.5);
+  \draw[very thick,red,->] (9.5,4.8) -- (9.5,0.2);
+  \fill[blue] (16.5,3.5) circle (0.25);
+  \node at (9.5,-1) {\small order $i,j,k$: $B$ is read by columns};
+\begin{scope}[shift={(0,-9)}]
+  \foreach \x/\t in {0/A,7/B,14/C} {
+    \draw[gray!50] (\x,0) grid (\x+5,5);
+    \draw (\x,0) rectangle (\x+5,5);
+    \node at (\x+2.5,5.7) {$\t$};
+  }
+  \fill[blue] (2.5,3.5) circle (0.25);
+  \draw[very thick,blue,->] (7.2,2.5) -- (11.8,2.5);
+  \draw[very thick,blue,->] (14.2,3.5) -- (18.8,3.5);
+  \node at (9.5,-1) {\small order $i,k,j$: $B$ and $C$ are read by rows};
+\end{scope}
+\end{tikzpicture}
+\caption{Elements used by the inner loop in the textbook order and in the original program.}
+\label{fig:order}
+\end{figure}
+
+The textbook order $i,j,k$ goes down a column of $B$: each access uses a different cache line,
+and only 8 of its 64 bytes are useful. The original program uses the order $i,k,j$. Its inner
+loop reads a row of $B$ and updates a row of $C$, both with stride 1. All the bytes of
+each cache line are used, the hardware prefetcher can follow the access, and the loop is easy to
+vectorise. The starting point is therefore already a reasonable program, not a naive one.
+
+It still has a limit. The row of $C$ stays in cache during the loop on $k$, but $B$
+(200 MB for $n=5000$) is too large and is read again from memory for each $i$. The program
+then loads 8 bytes of $B$ for every 2 operations, so its operational intensity is
+\begin{equation}
+I = \frac{2 \text{ operations}}{8 \text{ bytes}} = 0.25 \text{ operations per byte} .
+\label{eq:intensity}
+\end{equation}
+In the roofline model the attainable performance is $\min(P_{peak},\, I \times BW)$, where $BW$
+is the memory bandwidth. With such a low intensity the memory is the limit, not the
+arithmetic units. This holds for the loops as they are written; Section~\ref{sec:sequential}
+shows what the compiler and cache tiles change.
+
+\pending{compare $I \times BW$ with the measured performance, using the bandwidth of the
+workstation.}
+
+\subsection{Data dependences}
+\label{sec:dependences}
+
+To know which loop can be parallelised, we look at what is written:
+
+\begin{itemize}
+\item \textbf{Loop $i$}: iteration $i$ writes only row $i$ of $C$; $A$ and $B$ are only read.
+  The iterations are independent. This is the best loop to parallelise, because it is
+  the outermost one: the threads are started once and each one gets a large piece of work.
+\item \textbf{Loop $k$}: all the iterations update the same row of $C$. Running them in parallel
+  without protection is a race condition; it would need a reduction.
+\item \textbf{Loop $j$}: iteration $j$ writes only $c_{ij}$. The iterations are independent, but
+  each one is very short. This loop is the right one for the vector instructions.
+\end{itemize}
+
+The plan for the rest of the project follows from this: vector instructions on $j$, and rows of
+$C$ shared among threads, processes or GPU blocks.
+
+\subsection{Compiler report}
+
+\pending{insert the vectorisation report of the laboratory compiler
+(\code{icx -O3 -xHost -qopt-report=2}) and comment it: which loops are vectorised, vector
+length, and whether the compiler tiles or unrolls the loops by itself.}
+
+% ---------------------------------------------------------------------------
+\section{Best sequential version}
+\label{sec:sequential}
+
+\subsection{Cache tiles}
+
+To raise the intensity of Equation~\ref{eq:intensity}, the data read from memory must be used
+several times before leaving the cache. Our version \code{block} keeps the order $i,k,j$ but works
+on one tile of $B$ at a time, with $B_k$ rows and $B_j$ columns. The tile is loaded
+once and then used for all the rows of $A$. With $B_k = 64$ and $B_j = 512$, it takes
+$64 \times 512 \times 8 = 256$ KB in FP64, a size chosen to fit in the L2 cache.
+
+For each tile, a piece of a row of $C$ is read and written once (16 bytes per element) and
+receives $B_k$ updates of 2 operations. When $n$ is large, the cost of loading the tile is
+shared among many rows, and the intensity becomes about
+\begin{equation}
+I \approx \frac{2 B_k}{16} = 8 \text{ operations per byte for } B_k = 64 ,
+\end{equation}
+32 times more than before.
+
+The loop on $k$ is also unrolled by 4: four rows of $B$ are combined in the same inner loop, so
+each element of $C$ is loaded and stored once for four updates.
+
+\subsection{Compiler options and tile size}
+
+\pending{table with the time of \code{ijk}, \code{ikj} and \code{block} for \code{-O1},
+\code{-O2}, \code{-O3} and \code{-O3 -xHost}; table with the tile sizes; explain which version
+wins and why.}
+
+\subsection{Reference times}
+
+\pending{best sequential time for the three sizes, in FP64 and FP32. These values are the
+reference of all the speedups.}
+
+% ---------------------------------------------------------------------------
+\section{OpenMP version}
+\label{sec:openmp}
+\pending{parallel loop on $i$, scheduling, thread affinity, speedup and efficiency.}
+
+\section{MPI version}
+\label{sec:mpi}
+\pending{distribution of the rows, broadcast of $B$ or ring exchange, cost of the
+communication, speedup and efficiency.}
+
+\section{CUDA version}
+\label{sec:cuda}
+\pending{first kernel, tiles in shared memory, block and thread configurations, cost of
+the copies, speedup.}
+
+\section{Comparison}
+\label{sec:comparison}
+\pending{all the versions together, MKL and cuBLAS, FP32 and FP64.}
+
+\section{Conclusions}
+\pending{what we learned, limits, possible improvements.}
+
+\appendix
+\section{Compilation and execution}
+\pending{commands of every program, one line each, copied from the measurement scripts.}
+
+\end{document}
