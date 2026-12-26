@@ -1,0 +1,13 @@
+# compiled programs
+*.o
+*.exe
+/matrixmult
+/src/mm_seq
+/src/mm_omp
+/src/mm_mpi
+/src/mm_blas
+/src/mm_cuda
+
+# program output
+mat-res.txt
+gmon.out

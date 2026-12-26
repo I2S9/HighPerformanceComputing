@@ -12,3 +12,19 @@ The goal is to parallelise the matrix multiplication program given by the profes
 icx -O3 -xHost matrixmult.c -o matrixmult
 ./matrixmult
 ```
+
+## Sequential version
+
+`src/mm_seq.c` contains three versions of the same computation, to find the best sequential time:
+
+- `ijk`: textbook loop order, slow because it reads B by columns
+- `ikj`: loop order of the original program
+- `block`: `ikj` with cache tiles and loop unrolling
+
+```
+cd src
+icx -O3 -xHost mm_seq.c -o mm_seq
+./mm_seq 5000 block
+```
+
+Add `-DFP32` to compile in single precision. Each run checks its own result: the last number printed is the count of wrong rows and must be 0.
