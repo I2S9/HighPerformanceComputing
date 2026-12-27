@@ -308,7 +308,73 @@ reference of all the speedups.}
 % ---------------------------------------------------------------------------
 \section{OpenMP version}
 \label{sec:openmp}
-\pending{parallel loop on $i$, scheduling, thread affinity, speedup and efficiency.}
+
+\subsection{First version: parallel loop on the rows}
+
+Section~\ref{sec:dependences} shows that the iterations of the loop on $i$ are independent. One
+directive is enough to share them among the threads:
+
+\begin{lstlisting}[language=C]
+#pragma omp parallel for schedule(runtime)
+for (size_t i = 0; i < n; i++)
+    for (size_t k = 0; k < n; k++)
+        for (size_t j = 0; j < n; j++)
+            c[i*n + j] += a[i*n + k] * b[k*n + j];
+\end{lstlisting}
+
+The three matrices are shared. The loop indices are declared inside the loops, so each thread has
+its own. $A$ and $B$ are only read and each row of $C$ is written by one thread: there is no race
+condition, and no need for a critical section or a reduction. False sharing, that is two threads
+writing in the same cache line, can only happen at the border between two rows. A row takes
+40~KB for $n = 5000$, so this effect is negligible.
+
+The weak point is the memory. All the cores share the same memory bandwidth, and
+Equation~\ref{eq:intensity} shows that this loop needs a lot of it. We expect the
+speedup to stop growing when the bandwidth is saturated, before all the cores are used.
+
+\subsection{Second version: groups of rows and cache tiles}
+
+The second version keeps the parallel loop on the rows, but each iteration is a group of 40 rows
+computed with the sequential kernel of Section~\ref{sec:sequential}:
+
+\begin{lstlisting}[language=C]
+#pragma omp parallel for schedule(runtime)
+for (size_t i = 0; i < n; i += ROWS) {
+    const size_t rows = i + ROWS < n ? ROWS : n - i;
+    mm_kernel(rows, n, n, a + i*n, b, c + i*n);
+}
+\end{lstlisting}
+
+The group must not be too small: a tile of $B$ loaded in the cache of a core is reused only by
+the rows of the group. With 40 rows, each 8-byte element of $B$ serves $2 \times 40$ operations,
+that is 10 operations per byte. For $C$ the value is 8 (Section~\ref{sec:sequential}).
+Together they give
+\begin{equation}
+I \approx \frac{1}{1/10 + 1/8} \approx 4.4 \text{ operations per byte,}
+\end{equation}
+about 18 times more than the first version. The group must not be too large either: with few
+big pieces of work, some threads would finish long before the others.
+
+\subsection{Scheduling and placement of the threads}
+
+Every row costs the same number of operations, so a \code{static} schedule looks ideal. This is
+true only if all the cores have the same speed. On a processor that mixes fast and
+efficient cores, or when another program is running, equal shares make the fast cores wait
+for the slow ones. A \code{dynamic} schedule gives a new group to each thread that becomes free. The
+programs use \code{schedule(runtime)}, so the schedule is chosen with
+\code{OMP\_SCHEDULE} and all of them are tested with the same executable.
+
+The threads are fixed on the cores with \code{OMP\_PLACES=cores} and \code{OMP\_PROC\_BIND}. Without
+this, the system can move a thread to another core, where it does not find its data in the cache. The
+initialisation is parallel too: the system places a memory page near the thread that writes it
+first, which matters on machines with several memory nodes.
+
+\subsection{Results}
+
+\pending{table and chart with the time, speedup and efficiency for 1, 2, 4, ... threads and the
+three sizes; comparison of the two versions for $n=5000$; comparison of the schedules
+(\code{static}, \code{static,1}, \code{dynamic}, \code{guided}) and of the thread placement; effect
+of the logical cores; FP32.}
 
 \section{MPI version}
 \label{sec:mpi}
@@ -329,6 +395,20 @@ the copies, speedup.}
 
 \appendix
 \section{Compilation and execution}
-\pending{commands of every program, one line each, copied from the measurement scripts.}
+All the commands are executed in the directory \code{src}. The option \code{-DFP32} selects
+single precision.
+
+\paragraph{Sequential.} The arguments are the size and the version.
+\begin{lstlisting}
+icx -O3 -xHost mm_seq.c -o mm_seq
+./mm_seq 5000 block
+\end{lstlisting}
+
+\paragraph{OpenMP.} The threads and the schedule are chosen with environment variables.
+\begin{lstlisting}
+icx -O3 -xHost -qopenmp mm_omp.c -o mm_omp
+export OMP_PLACES=cores OMP_PROC_BIND=spread
+OMP_NUM_THREADS=8 OMP_SCHEDULE=dynamic ./mm_omp 5000 block
+\end{lstlisting}
 
 \end{document}

@@ -29,6 +29,16 @@ icx -O3 -xHost mm_seq.c -o mm_seq
 
 Add `-DFP32` to compile in single precision. Each run checks its own result: the last number printed is the count of wrong rows and must be 0.
 
+## OpenMP version
+
+`src/mm_omp.c` has two versions: `ikj` (parallel loop on the rows of the original code) and `block` (groups of rows computed with the optimised kernel).
+
+```
+cd src
+icx -O3 -xHost -qopenmp mm_omp.c -o mm_omp
+OMP_NUM_THREADS=8 OMP_SCHEDULE=dynamic OMP_PLACES=cores OMP_PROC_BIND=spread ./mm_omp 5000 block
+```
+
 ## Report
 
 The report is in `report/report.tex`. To build the PDF, run this command twice:
