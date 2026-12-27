@@ -39,6 +39,16 @@ icx -O3 -xHost -qopenmp mm_omp.c -o mm_omp
 OMP_NUM_THREADS=8 OMP_SCHEDULE=dynamic OMP_PLACES=cores OMP_PROC_BIND=spread ./mm_omp 5000 block
 ```
 
+## MPI version
+
+`src/mm_mpi.c` shares the rows among the processes. `bcast` sends a full copy of B to every process; `ring` splits B too and moves its pieces from one process to the next.
+
+```
+cd src
+mpiicx -O3 -xHost mm_mpi.c -o mm_mpi
+mpirun -np 8 ./mm_mpi 5000 ring
+```
+
 ## Report
 
 The report is in `report/report.tex`. To build the PDF, run this command twice:

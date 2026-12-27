@@ -378,8 +378,96 @@ of the logical cores; FP32.}
 
 \section{MPI version}
 \label{sec:mpi}
-\pending{distribution of the rows, broadcast of $B$ or ring exchange, cost of the
-communication, speedup and efficiency.}
+
+MPI processes do not share their memory: the data that a process needs must be sent to it. The
+work is divided as before, by rows of $C$, but now the communication has a cost and the
+memory used by each process must be considered. Process 0 has the full matrices at the beginning
+and at the end, as in the original program.
+
+\subsection{First version: broadcast of $B$}
+
+With $P$ processes, each one receives about $n/P$ rows of $A$ and computes the same rows of $C$.
+Each row of $C$ needs the whole matrix $B$, so $B$ is sent to everybody:
+
+\begin{enumerate}
+\item \code{MPI\_Scatterv} distributes the rows of $A$;
+\item \code{MPI\_Bcast} sends all of $B$ to every process;
+\item each process computes its rows with the sequential kernel;
+\item \code{MPI\_Gatherv} collects the rows of $C$ on process 0.
+\end{enumerate}
+
+The \code{v} variants accept a different number of rows for each process, so $n$ does not have to
+be a multiple of $P$. The messages are counted in rows, with a derived type made with
+\code{MPI\_Type\_contiguous}: the counts are never larger than $n$ and cannot overflow an
+\code{int}.
+
+This version is simple, but every process stores a full copy of $B$. The memory grows with the
+number of processes: for $n = 15\,000$ one copy takes 1.8~GB, so 8 processes need 14.4~GB only
+for $B$.
+
+\subsection{Second version: ring}
+
+In the second version $B$ is distributed by rows too. A process starts with the block of $B$ that it
+owns, multiplies it with the matching columns of its rows of $A$, then passes the block to its left
+neighbour and receives the next one from the right (Figure~\ref{fig:ring}). After $P$ steps every
+process has used all of $B$.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=stealth, box/.style={draw, minimum width=2.3cm, minimum height=0.9cm}]
+  \foreach \p in {0,1,2,3}
+    \node[box] (p\p) at (3.4*\p,0) {process \p};
+  \foreach \a/\b in {1/0,2/1,3/2}
+    \draw[->,thick,blue] (p\a) -- node[above] {\small $B_{\a}$} (p\b);
+  \draw[->,thick,blue] (p0.south) -- ++(0,-0.6) -| node[pos=0.25,below] {\small $B_0$} (p3.south);
+\end{tikzpicture}
+\caption{First exchange of the ring with 4 processes. $B_i$ is the block of rows of $B$ owned by
+process $i$.}
+\label{fig:ring}
+\end{figure}
+
+The exchange uses \code{MPI\_Sendrecv}, which sends and receives in one call. If every process
+called a blocking \code{MPI\_Send} first, all of them could wait for each other forever.
+
+\begin{table}[ht]
+\centering
+\caption{Memory used by each process, in number of elements. Process 0 also stores the
+$3n^2$ elements of the full matrices.}
+\begin{tabular}{lcc}
+\toprule
+ & \code{bcast} & \code{ring} \\
+\midrule
+$A$ and $C$ & $2n^2/P$ & $2n^2/P$ \\
+$B$ & $n^2$ & $n^2/P$ \\
+Receive buffer & none & $n^2/P$ \\
+\midrule
+Total & $n^2 + 2n^2/P$ & $4n^2/P$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cost of the communication}
+
+In both versions a process receives about $n^2$ elements of $B$ and computes $2n^3/P$
+operations. The ratio between communication and computation is therefore proportional to
+\begin{equation}
+\frac{n^2}{2n^3/P} = \frac{P}{2n} .
+\end{equation}
+It grows with the number of processes and becomes smaller for larger matrices. We expect the
+efficiency to be better for $n=15\,000$ than for $n=5000$. On one workstation the messages do not
+use a network: they are copies in the shared memory, which use the same bandwidth as the
+computation.
+
+The rows are divided equally before the start. If the cores do not have the same speed, the fast
+processes wait for the slow ones, and MPI has no simple equivalent of \code{schedule(dynamic)}. This
+waiting time is included in the communication time that the program prints, which is the largest
+time spent by a process inside MPI calls.
+
+\subsection{Results}
+
+\pending{table and chart with the time, speedup and efficiency for 1, 2, 4, ... processes and the
+three sizes; \code{bcast} against \code{ring}; share of the time spent in communication;
+comparison with OpenMP on the same number of cores.}
 
 \section{CUDA version}
 \label{sec:cuda}
@@ -409,6 +497,12 @@ icx -O3 -xHost mm_seq.c -o mm_seq
 icx -O3 -xHost -qopenmp mm_omp.c -o mm_omp
 export OMP_PLACES=cores OMP_PROC_BIND=spread
 OMP_NUM_THREADS=8 OMP_SCHEDULE=dynamic ./mm_omp 5000 block
+\end{lstlisting}
+
+\paragraph{MPI.} The number of processes is given to \code{mpirun}.
+\begin{lstlisting}
+mpiicx -O3 -xHost mm_mpi.c -o mm_mpi
+mpirun -np 8 ./mm_mpi 5000 ring
 \end{lstlisting}
 
 \end{document}
