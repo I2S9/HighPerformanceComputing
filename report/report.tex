@@ -476,7 +476,41 @@ the copies, speedup.}
 
 \section{Comparison}
 \label{sec:comparison}
-\pending{all the versions together, MKL and cuBLAS, FP32 and FP64.}
+
+\subsection{Optimised libraries}
+
+The matrix product is the operation GEMM of the BLAS interface. The libraries of the hardware
+vendors contain versions tuned for each processor, so they show how much performance is
+still missing in our programs. On the workstation we use Intel MKL, called with the same
+matrices and checked with the same test (Section~\ref{sec:check}):
+
+\begin{lstlisting}[language=C]
+cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, n, n,
+            1.0, a, n, b, n, 0.0, c, n);
+\end{lstlisting}
+
+These libraries also use cache tiles, but they go further than our kernel. They copy the tiles into
+contiguous buffers, use tiles for several cache levels, and their inner kernel keeps a small
+block of $C$ in the vector registers during many updates. Our kernel loads and stores $C$ once
+every four updates.
+
+\pending{MKL with 1 thread and with all the cores against our best versions, in time and in
+percentage of the peak of Equation~\ref{eq:peak}.}
+
+\subsection{FP32 and FP64}
+
+An FP32 value takes 4 bytes instead of 8. A vector register holds twice as many values, and the
+same bandwidth moves twice as many elements, so on a CPU we expect FP32 to be about twice as
+fast, whether the limit is the arithmetic or the memory. The price is the precision: about 7 decimal
+digits instead of 16. In our tests the values are small integers and the result is exact in both
+cases, but this is not true for general data.
+
+\pending{measured FP32/FP64 ratio for each version.}
+
+\subsection{All the versions}
+
+\pending{one table and one chart with the best result of each version for the three sizes,
+FP64 and FP32, with cuBLAS; discussion.}
 
 \section{Conclusions}
 \pending{what we learned, limits, possible improvements.}
@@ -503,6 +537,19 @@ OMP_NUM_THREADS=8 OMP_SCHEDULE=dynamic ./mm_omp 5000 block
 \begin{lstlisting}
 mpiicx -O3 -xHost mm_mpi.c -o mm_mpi
 mpirun -np 8 ./mm_mpi 5000 ring
+\end{lstlisting}
+
+\paragraph{Intel MKL.} With one thread it gives the sequential time of the library.
+\begin{lstlisting}
+icx -O3 -xHost -DUSE_MKL -qmkl mm_blas.c -o mm_blas
+OMP_NUM_THREADS=8 ./mm_blas 5000
+\end{lstlisting}
+
+\paragraph{All the CPU measurements.} The script compiles and runs all the cases, and saves the
+commands that it used.
+\begin{lstlisting}
+source /opt/intel/oneapi/setvars.sh
+bash run_lab.sh
 \end{lstlisting}
 
 \end{document}

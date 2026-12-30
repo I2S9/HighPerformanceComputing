@@ -49,6 +49,18 @@ mpiicx -O3 -xHost mm_mpi.c -o mm_mpi
 mpirun -np 8 ./mm_mpi 5000 ring
 ```
 
+## Measurements on the workstation
+
+`src/run_lab.sh` compiles and measures everything that runs on the CPU: sequential, OpenMP, MPI and the Intel MKL library (`src/mm_blas.c`). It also measures the memory bandwidth (`src/bandwidth.c`).
+
+```
+source /opt/intel/oneapi/setvars.sh
+cd src
+nohup bash run_lab.sh > lab.log 2>&1 &
+```
+
+The results are written to `src/results_lab/`. If the script stops, the same command continues from the last finished run.
+
 ## Report
 
 The report is in `report/report.tex`. To build the PDF, run this command twice:

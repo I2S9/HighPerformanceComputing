@@ -7,6 +7,10 @@
 /src/mm_mpi
 /src/mm_blas
 /src/mm_cuda
+/src/bandwidth
+/src/results_lab/
+/src/results_lab.tar.gz
+/src/lab.log
 
 # program output
 mat-res.txt
