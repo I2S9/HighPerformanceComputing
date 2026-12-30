@@ -49,6 +49,18 @@ mpiicx -O3 -xHost mm_mpi.c -o mm_mpi
 mpirun -np 8 ./mm_mpi 5000 ring
 ```
 
+## CUDA version
+
+`src/mm_cuda.cu` has three versions: `naive` (one thread per element of C), `tiled` (tiles of A and B in shared memory) and `cublas` (NVIDIA library). The last two arguments are the block size.
+
+```
+cd src
+nvcc -O3 -arch=sm_75 mm_cuda.cu -o mm_cuda -lcublas
+./mm_cuda 5000 tiled 16 16
+```
+
+All the GPU measurements are done by `notebooks/mm_cuda.ipynb` on Google Colab with a T4 GPU. The notebook contains its own copy of the source files.
+
 ## Measurements on the workstation
 
 `src/run_lab.sh` compiles and measures everything that runs on the CPU: sequential, OpenMP, MPI and the Intel MKL library (`src/mm_blas.c`). It also measures the memory bandwidth (`src/bandwidth.c`).

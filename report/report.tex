@@ -471,8 +471,87 @@ comparison with OpenMP on the same number of cores.}
 
 \section{CUDA version}
 \label{sec:cuda}
-\pending{first kernel, tiles in shared memory, block and thread configurations, cost of
-the copies, speedup.}
+
+A CPU core tries to finish one task quickly, with large caches and complex control. A GPU has many
+simple cores and hides the memory latency by switching between thousands of threads. The matrix
+product suits it well: there are $n^2$ independent results and every thread does the same
+operations.
+
+The threads are organised in blocks. All the blocks run the same kernel, and the threads of one
+block run on the same streaming multiprocessor, where they can share a small and fast memory and
+wait for each other. The launch \code{kernel<{}<{}<blocks, threads>{}>{}>} gives the number of blocks and
+the number of threads in each block.
+
+\pending{characteristics of the GPU printed by the notebook: compute capability, multiprocessors,
+memory, limits of a block; theoretical peak in FP32 and FP64.}
+
+\subsection{First version: one thread per element}
+
+Each thread computes one element of $C$, as the product of a row of $A$ and a column of $B$. The two
+outer loops of the CPU program disappear: the position of the thread gives $i$ and $j$.
+
+\begin{lstlisting}[language=C]
+const int i = blockIdx.y * blockDim.y + threadIdx.y;
+const int j = blockIdx.x * blockDim.x + threadIdx.x;
+if (i >= n || j >= n) return;
+REAL s = 0;
+for (int k = 0; k < n; k++)
+    s += a[(size_t)i*n + k] * b[(size_t)k*n + j];
+c[(size_t)i*n + j] = s;
+\end{lstlisting}
+
+With blocks of $b_x \times b_y$ threads, $\lceil n/b_x \rceil \times \lceil n/b_y \rceil$ blocks are
+needed. The test on $i$ and $j$ stops the threads that fall outside the matrix when $n$ is not a
+multiple of the block size.
+
+The loop order is $i,j,k$, the bad one for the CPU. On the GPU it is less of a problem, because the
+threads with consecutive $j$ read consecutive elements of the same row of $B$ at the same
+time. This is also why the shape of the block matters: in a block of $1 \times 256$ the threads have the
+same $j$ and different $i$, so they read elements of $A$ that are in 256 different rows. The real limit is that each thread reads $2n$ elements from the global memory and
+shares nothing explicitly with its neighbours.
+
+\subsection{Second version: tiles in shared memory}
+
+All the threads of a block in the same row of $C$ need the same row of $A$, and all the threads in the
+same column need the same column of $B$. The second version loads these data once for the
+whole block. The blocks are squares of $T \times T$ threads. The loop on $k$ advances by $T$, and at
+each step:
+
+\begin{enumerate}
+\item each thread copies one element of $A$ and one of $B$ to the shared memory; together they
+  copy two tiles of $T \times T$ elements;
+\item \code{\_\_syncthreads()} waits until both tiles are complete;
+\item each thread adds $T$ products, reading only the shared memory;
+\item a second \code{\_\_syncthreads()} prevents a fast thread from overwriting a tile that another
+  one is still reading.
+\end{enumerate}
+
+A thread now reads $2n/T$ elements from the global memory instead of $2n$, that is 16 times less for
+$T=16$. The two tiles need $2T^2$ elements of shared memory: 16~KB for $T = 32$ in FP64.
+
+\subsection{cuBLAS}
+
+The third version calls GEMM from cuBLAS, the library of NVIDIA. cuBLAS stores the matrices by
+columns, while our matrices are stored by rows. We do not need to transpose anything: a matrix stored
+by rows and read by columns is its transpose, and
+\begin{equation}
+C^T = (AB)^T = B^T A^T ,
+\end{equation}
+so it is enough to pass $B$ in the place of $A$ and $A$ in the place of $B$.
+
+\subsection{What is timed}
+
+The CPU and the GPU have separate memories. The time used for the speedup includes the allocation on
+the GPU, the copy of $A$ and $B$, the kernel, and the copy of $C$ back. A kernel launch returns
+immediately, so \code{cudaDeviceSynchronize} is called before reading the clock; without it the
+measured time would be close to zero. The copies move $3n^2$ elements and the kernel does
+$2n^3$ operations, so the weight of the copies decreases when $n$ grows.
+
+\subsection{Results}
+
+\pending{sequential reference on Colab with \code{gcc}; table and chart of the speedup for the block
+configurations; best configurations and cuBLAS for the three sizes, FP64 and FP32; share of the
+copies; \code{nsys} profile.}
 
 \section{Comparison}
 \label{sec:comparison}
@@ -543,6 +622,13 @@ mpirun -np 8 ./mm_mpi 5000 ring
 \begin{lstlisting}
 icx -O3 -xHost -DUSE_MKL -qmkl mm_blas.c -o mm_blas
 OMP_NUM_THREADS=8 ./mm_blas 5000
+\end{lstlisting}
+
+\paragraph{CUDA.} The last two arguments are the number of threads of a block in $x$ and $y$. All the
+GPU measurements are in the notebook \code{notebooks/mm\_cuda.ipynb}.
+\begin{lstlisting}
+nvcc -O3 -arch=sm_75 mm_cuda.cu -o mm_cuda -lcublas
+./mm_cuda 5000 tiled 16 16
 \end{lstlisting}
 
 \paragraph{All the CPU measurements.} The script compiles and runs all the cases, and saves the
